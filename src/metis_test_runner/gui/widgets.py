@@ -15,6 +15,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import QColor, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QComboBox,
+    QCompleter,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -169,6 +170,9 @@ class RefComboBox(QComboBox):
         self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.lineEdit().installEventFilter(self)
         if self.completer() is not None:
+            # Inline completion appends a match's tail after the typed length, which garbles
+            # contains-matches ("adari" + "be/adari-reports" → "adariari-reports").
+            self.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
             self.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
             self.completer().setFilterMode(Qt.MatchFlag.MatchContains)
 

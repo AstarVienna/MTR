@@ -1195,6 +1195,28 @@ class TestRefComboBox:
         assert not c.view().isVisible()
         assert c.currentText() in ("main", "AIT_Templates")
 
+    def test_typing_part_of_a_name_keeps_the_typed_text(self, qapp):
+        # Regression: inline completion turned "adari" into "adariari-reports".
+        from PyQt6.QtTest import QTest
+
+        c = gui.RefComboBox()
+        c.addItems(["main", "be/adari-reports", "reports-adari"])
+        c.setCurrentText("")
+        c.show()
+        c.activateWindow()
+        c.lineEdit().setFocus()
+        QTest.qWaitForWindowActive(c)
+        for ch in "adari":
+            QTest.keyClick(c.lineEdit(), ch)
+        qapp.processEvents()
+        assert c.lineEdit().text() == "adari"
+        popup = c.completer().popup()
+        assert [popup.model().index(i, 0).data() for i in range(popup.model().rowCount())] == [
+            "be/adari-reports",
+            "reports-adari",
+        ]
+        popup.hide()
+
     def test_empty_list_does_not_pop_an_empty_box(self, qapp):
         c = gui.RefComboBox()
         c.show()
