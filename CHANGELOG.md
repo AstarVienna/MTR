@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.1 — 2026-12-01
+
+### Fixed
+- **Ref autocompletion** no longer garbles a partly typed branch name (e.g.
+  `adari` became `adariari-reports`); matches now appear in a popup.
+
 ## 0.10.0 — 2026-11-24
 
 ### Added
