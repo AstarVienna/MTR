@@ -77,6 +77,27 @@ def _stub_keyring(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+class TestRestoreCredentials:
+    def test_snapshot_is_none_until_applied(self):
+        assert archive.applied_credentials() is None
+
+    def test_restore_none_clears_flag(self):
+        archive.apply_db_credentials(_FIVE)
+        archive.restore_credentials(None)
+        assert archive._db_creds_applied is False
+
+    def test_restore_previous_puts_values_back(self):
+        import os
+
+        archive.apply_db_credentials(_FIVE)
+        prev = archive.applied_credentials()
+        assert prev == _FIVE
+        archive.apply_db_credentials({**_FIVE, "database_user": "TYPO"})
+        archive.restore_credentials(prev)
+        assert os.environ["database_user"] == "AWTEST"
+        assert archive._db_creds_applied is True
+
+
 class TestMetisWISEAvailable:
     def test_available(self):
         with patch.dict("sys.modules", {"metiswise": MagicMock()}):
@@ -114,38 +135,27 @@ class TestPipelinePymetisInstalled:
 # ---------------------------------------------------------------------------
 
 
-class TestInstallMetisWiseCommand:
-    # install_metiswise_command returns (pip_commands, env_overrides): a single
-    # metiswise install with normal resolution; the extra index URLs travel in
-    # PIP_EXTRA_INDEX_URL.
+class TestInstallMetisWiseCommands:
+    def test_runs_pip_in_mtrs_own_interpreter(self):
+        for cmd in archive.install_metiswise_commands():
+            assert cmd[0] == sys.executable
+            assert cmd[1:4] == ["-m", "pip", "install"]
 
-    def test_returns_one_command_and_env(self):
-        cmds, env = archive.install_metiswise_command()
-        assert isinstance(cmds, list) and len(cmds) == 1
-        assert isinstance(env, dict)
-        # `<python> -m pip install ...` — installs into the same interpreter
-        # that hosts MTR (sys.executable).
-        assert cmds[0][0] == sys.executable
-        assert cmds[0][1:4] == ["-m", "pip", "install"]
+    def test_own_packages_come_from_entropynaut_alone(self):
+        # None is on PyPI: next to it, whoever registers the name there wins (dependency confusion).
+        own, _ = archive.install_metiswise_commands()
+        assert own[own.index("--index-url") + 1] == "https://pip.entropynaut.com/packages/"
+        assert "--no-deps" in own and "--extra-index-url" not in own
+        assert own[-4:] == ["metiswise>=0.0.5", "commonwise", "metis-drld", "dataserverwise"]
 
-    def test_metiswise_command_resolves_deps(self):
-        ([mw_cmd], _) = archive.install_metiswise_command()
-        assert "--no-deps" not in mw_cmd
-        # >=0.0.5 depends on the cloned ``pymetis``, not ``eso-pymetis``.
-        # Resolved from the entropynaut index, not a GitHub tarball.
-        assert mw_cmd[-1] == "metiswise>=0.0.5"
-
-    def test_extra_index_urls_in_env(self):
-        _, env = archive.install_metiswise_command()
-        assert env["PIP_EXTRA_INDEX_URL"].split(" ") == [
-            "https://ftp.eso.org/pub/dfs/pipelines/libraries/",
-            "https://ivh.github.io/pycpl/simple/",
-            # Public index: no userinfo in the URL.
-            "https://pip.entropynaut.com/packages/",
-        ]
+    def test_rest_resolves_from_the_default_index_without_upgrade(self):
+        # >=0.0.5 depends on the cloned ``pymetis``, not ``eso-pymetis``. Without --upgrade
+        # pip keeps the installed packages and only fetches what is missing.
+        _, rest = archive.install_metiswise_commands()
+        assert rest[4:] == ["metiswise>=0.0.5"]
 
     def test_does_not_include_pymetis(self):
-        cmds, _ = archive.install_metiswise_command()
+        cmds = archive.install_metiswise_commands()
         for cmd in cmds:
             git_args = [a for a in cmd if a.startswith("git+")]
             assert len(git_args) == 0

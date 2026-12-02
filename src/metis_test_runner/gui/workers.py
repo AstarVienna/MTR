@@ -3,7 +3,6 @@
 # PyQt6 stubs type most widget getters as Optional; they are never None here.
 # pyright: reportOptionalMemberAccess=false
 
-import os
 from collections.abc import Callable
 from pathlib import Path
 
@@ -260,12 +259,10 @@ class MetisWISEInstallWorker(QThread):
     TIMEOUT_S = 1800
 
     def run(self) -> None:
-        from ..archive import install_metiswise_command
+        from ..archive import install_metiswise_commands
 
         try:
-            # install_metiswise_command returns a sequence of pip commands
-            # plus env overrides carrying the extra index URLs.
-            cmds, env_overrides = install_metiswise_command()
+            cmds = install_metiswise_commands()
             # pipx venvs ship without pip; bootstrap it first.
             boot = ensurepip_command_if_needed()
             if boot:
@@ -277,7 +274,6 @@ class MetisWISEInstallWorker(QThread):
                     stream_subprocess(
                         cmd,
                         on_line=self.log.emit,
-                        env=os.environ | env_overrides,
                         timeout=self.TIMEOUT_S,
                         should_stop=self.isInterruptionRequested,
                     )
@@ -325,9 +321,11 @@ class TestConnectionWorker(QThread):
     def _run(self) -> None:
         from .. import credentials as credstore
         from ..archive import (
+            applied_credentials,
             apply_db_credentials,
             query_archive,
             reset_db_connection,
+            restore_credentials,
             scrub_env_cfg,
         )
 
@@ -354,6 +352,7 @@ class TestConnectionWorker(QThread):
             self.done.emit(False)
             return
 
+        previous = applied_credentials()
         try:
             apply_db_credentials(fields)
             reset_db_connection()
@@ -363,6 +362,7 @@ class TestConnectionWorker(QThread):
             )
         except Exception as exc:
             # Nothing persisted on failure — keyring and legacy file untouched.
+            restore_credentials(previous)
             _log_exception(self.log.emit, "Connection failed", exc)
             self.done.emit(False)
             return

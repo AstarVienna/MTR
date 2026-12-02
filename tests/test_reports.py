@@ -305,6 +305,19 @@ class TestAsyncReportsTab:
         shutil.rmtree(layout.dark)  # same count, but its task folder's mtime moves
         assert reports.jobs_stamp(layout.base) != before
 
+    def test_picking_a_cached_older_run_does_not_rescan(self, tab, layout):
+        # currentIndexChanged passes the row index, which used to arrive as force=1.
+        tab.show_run(layout.run)
+        _wait(lambda: "image(s)" in tab.status.text())
+        older = tab.run_combo.findData(str(layout.run.parent / "run1"))
+        assert older > 0
+        tab.run_combo.setCurrentIndex(older)
+        _wait(lambda: len(tab.calls) == 2 and tab.status.text() != "Loading reports…")
+        tab.run_combo.setCurrentIndex(tab.run_combo.findData(str(layout.run)))
+        tab.run_combo.setCurrentIndex(older)
+        assert tab.status.text() != "Loading reports…"  # a rescan would set this synchronously
+        assert len(tab.calls) == 2
+
     def test_cache_hit_and_refresh(self, tab, layout):
         tab.show_run(layout.run)
         _wait(lambda: "image(s)" in tab.status.text())

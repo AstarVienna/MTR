@@ -2161,6 +2161,43 @@ class TestArchiveWorkersUseDbSession:
         gui.QueryWorker().run()
         assert events == ["enter", "query", "exit"]
 
+    def _failing_probe(self, monkeypatch):
+        from metis_test_runner import archive
+
+        def fail(**_k):
+            raise RuntimeError("bad creds")
+
+        monkeypatch.setattr(archive, "query_archive", fail)
+
+    def test_failed_test_connection_deactivates_new_credentials(self, qapp, monkeypatch):
+        from unittest.mock import patch
+
+        from metis_test_runner import archive
+
+        self._failing_probe(monkeypatch)
+        monkeypatch.setattr(archive, "_db_creds_applied", False)
+        monkeypatch.setattr(archive, "reset_db_connection", lambda: None)
+        with patch.dict("os.environ"):
+            gui.workers.TestConnectionWorker(dict.fromkeys(archive.ENV_CFG_FIELDS, "x")).run()
+        assert archive._db_creds_applied is False
+
+    def test_failed_test_connection_restores_previous_credentials(self, qapp, monkeypatch):
+        import os
+        from unittest.mock import patch
+
+        from metis_test_runner import archive
+
+        self._failing_probe(monkeypatch)
+        monkeypatch.setattr(archive, "reset_db_connection", lambda: None)
+        good = {k: f"good-{k}" for k in archive.ENV_CFG_FIELDS}
+        with patch.dict("os.environ"):
+            monkeypatch.setattr(archive, "_db_creds_applied", False)
+            archive.apply_db_credentials(good)
+            bad = {k: f"typo-{k}" for k in archive.ENV_CFG_FIELDS}
+            gui.workers.TestConnectionWorker(bad).run()
+            assert all(os.environ[k] == good[k] for k in archive.ENV_CFG_FIELDS)
+            assert archive._db_creds_applied is True
+
     def test_every_archive_worker_enters_a_session(self, qapp, monkeypatch, tmp_path):
         import contextlib
 

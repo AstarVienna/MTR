@@ -17,9 +17,11 @@ from pathlib import Path
 
 import pytest
 import yaml
+from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 from metis_test_runner import tables, upstream
+from metis_test_runner.indexes import PIPELINE_INDEX_PACKAGES
 from metis_test_runner.installer import Installer, Uninstaller
 from metis_test_runner.run_metis import _build_sim_script
 
@@ -86,11 +88,13 @@ class TestPipelineContract:
     def test_uninstaller_knows_pymetis_index_deps(self, upstream_pipeline_dir, monkeypatch):
         # The installer reads pymetis's deps; the uninstaller names the non-PyPI ones itself.
         monkeypatch.setenv("METIS_PIPELINE_DIR", str(upstream_pipeline_dir))
-        assert Installer._pip_deps_command()
+        assert Installer._pip_deps_commands()
         pyproject = tomllib.loads(
             (upstream_pipeline_dir / "metisp" / "pymetis" / "pyproject.toml").read_text()
         )
         assert set(pyproject["tool"]["uv"]["sources"]) <= set(Uninstaller.PIPELINE_PACKAGES)
+        # Any other index-only dep would be looked up on PyPI, where anyone can claim it.
+        assert {canonicalize_name(n) for n in pyproject["tool"]["uv"]["sources"]} <= PIPELINE_INDEX_PACKAGES
 
 
 def _update_headers_tech_rewrite(sims_dir: Path) -> dict[str, str]:

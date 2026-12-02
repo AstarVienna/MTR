@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import credentials, paths, tables
 from .env import ENV_CFG_FIELDS as _ENV_CFG_FIELDS
-from .indexes import ENTROPYNAUT_INDEX, ESO_INDEX, PYCPL_INDEX
+from .indexes import ENTROPYNAUT_INDEX, METISWISE_INDEX_PACKAGES
 
 # ---------------------------------------------------------------------------
 # Section A — MetisWISE availability & installation
@@ -64,39 +64,23 @@ METISWISE_REQUIREMENT = "metiswise>=0.0.5"
 
 # MetisWISE-only packages (all from the entropynaut index) plus its DB driver,
 # for the Uninstaller; the generic deps pip pulls in alongside stay installed.
-METISWISE_PACKAGES: tuple[str, ...] = (
-    "metiswise",
-    "commonwise",
-    "metis-drld",
-    "dataserverwise",
-    "psycopg2-binary",
-)
+METISWISE_PACKAGES: tuple[str, ...] = (*METISWISE_INDEX_PACKAGES, "psycopg2-binary")
 
 
-def install_metiswise_command() -> tuple[list[list[str]], dict[str, str]]:
-    """Return ``(pip_commands, env_overrides)`` to install MetisWISE >=0.0.5.
+def install_metiswise_commands() -> list[list[str]]:
+    """``pip install`` argvs for MetisWISE >=0.0.5, run in MTR's own interpreter.
 
-    Installs into the same interpreter that hosts MTR (sys.executable points at
-    pipx's isolated venv or whatever venv the user installed MTR into), with
-    normal dependency resolution.  Its ``pymetis`` dependency must already be
-    satisfied by the Install tab's editable clone: otherwise pip picks the
+    Its own packages come from the entropynaut index alone (``--no-deps``), the rest of
+    its dependencies from the default index alone (see indexes.py).  Its ``pymetis``
+    dependency must already be the Install tab's editable clone: otherwise pip picks the
     unrelated graph-partitioning ``pymetis`` from PyPI.
-
-    The index URLs travel in ``env_overrides["PIP_EXTRA_INDEX_URL"]``
-    (space-separated, the env form of ``--extra-index-url``).  Run the
-    commands with ``env=os.environ | env_overrides``.
     """
-    env_overrides = {
-        "PIP_EXTRA_INDEX_URL": " ".join((ESO_INDEX, PYCPL_INDEX, ENTROPYNAUT_INDEX)),
-    }
-    metiswise_cmd = [
-        sys.executable,
-        "-m",
-        "pip",
-        "install",
-        METISWISE_REQUIREMENT,
+    pip = [sys.executable, "-m", "pip", "install"]
+    own = [METISWISE_REQUIREMENT if p == "metiswise" else p for p in METISWISE_INDEX_PACKAGES]
+    return [
+        [*pip, "--no-deps", "--index-url", ENTROPYNAUT_INDEX, *own],
+        [*pip, METISWISE_REQUIREMENT],  # installed ones are kept: no --upgrade
     ]
-    return [metiswise_cmd], env_overrides
 
 
 def _ensure_awetarget() -> None:
@@ -268,6 +252,25 @@ def apply_db_credentials(fields: dict[str, str]) -> None:
     if env_module is not None:
         env_module.Env.update(injected)
     _db_creds_applied = True
+
+
+def applied_credentials() -> dict[str, str] | None:
+    """Snapshot of the credentials currently applied to this process, or None."""
+    with _db_creds_lock:
+        if not _db_creds_applied:
+            return None
+        return {k: os.environ.get(k, "") for k in ENV_CFG_FIELDS}
+
+
+def restore_credentials(previous: dict[str, str] | None) -> None:
+    """Undo an ``apply_db_credentials`` using a prior ``applied_credentials()`` snapshot."""
+    global _db_creds_applied
+    if previous is None:
+        with _db_creds_lock:
+            _db_creds_applied = False
+    else:
+        apply_db_credentials(previous)
+    reset_db_connection()
 
 
 def _ensure_credentials_applied() -> None:

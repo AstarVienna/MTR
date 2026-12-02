@@ -24,9 +24,12 @@ import traceback
 from collections.abc import Callable
 from pathlib import Path
 
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+
 from . import __version__, docs, edps_config, paths
 from .env import ensurepip_command_if_needed, resolve_runtime_env
-from .indexes import ESO_INDEX, PYCPL_INDEX
+from .indexes import ESO_INDEX, PIPELINE_INDEX_PACKAGES, PYCPL_INDEX
 
 #: ``log(text, colour)`` — the GUI passes a signal's ``emit``, the CLI prints.
 LogFn = Callable[[str, str], None]
@@ -207,6 +210,8 @@ def _git(args: list[str], cwd: Path | None = None, timeout: int = 30) -> subproc
             cwd=str(cwd) if cwd else None,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",  # one stray byte must not hide git's real error
             timeout=timeout,
             env=env,
         )
@@ -418,6 +423,8 @@ def stream_subprocess(
         stderr=subprocess.STDOUT,
         stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
         text=True,
+        encoding="utf-8",
+        errors="replace",  # one stray byte must not abort an install
         env=env if env is not None else resolve_runtime_env(),
         start_new_session=True,
     ) as proc:
@@ -513,8 +520,12 @@ class Installer:
     PIP_IDLE_TIMEOUT_S = 600
 
     @classmethod
-    def _pip_deps_command(cls) -> list[str]:
-        """``pip install`` argv for the cloned pymetis's dependencies plus MTR's pins."""
+    def _pip_deps_commands(cls) -> list[list[str]]:
+        """``pip install`` argvs for the cloned pymetis's dependencies plus MTR's pins.
+
+        The ESO packages come from their indexes alone (``--no-deps``), the rest from the
+        default index alone; the editable pymetis install then fetches their own dependencies.
+        """
         # pymetis's pyproject.toml names the pipeline dependencies (pycpl,
         # edps, pyesorex, adari_core, ...) and the pycpl range for this ref.
         # --upgrade makes a re-install track their newest releases: a bare
@@ -526,19 +537,15 @@ class Installer:
                 f"{pyproject} declares no [project] dependencies: the selected "
                 f"ref predates 2025-11-29 — pick a newer one."
             )
-        return [
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--upgrade",
-            "--extra-index-url",
-            PYCPL_INDEX,
-            "--extra-index-url",
-            ESO_INDEX,
-            *deps,
-            *cls.PIP_REQUIREMENTS,
-        ]
+        ours = [d for d in deps if canonicalize_name(Requirement(d).name) in PIPELINE_INDEX_PACKAGES]
+        public = [d for d in deps if d not in ours]
+        pip = [sys.executable, "-m", "pip", "install", "--upgrade"]
+        cmds = [[*pip, *public, *cls.PIP_REQUIREMENTS]]
+        if ours:
+            cmds.insert(
+                0, [*pip, "--no-deps", "--index-url", PYCPL_INDEX, "--extra-index-url", ESO_INDEX, *ours]
+            )
+        return cmds
 
     # ── public ──────────────────────────────────────────────────────────────
 
@@ -590,13 +597,14 @@ class Installer:
             # that hosts MTR (sys.executable points at pipx's isolated venv or
             # whatever venv the user installed MTR into). The recipe dirs reach
             # pip through resolve_runtime_env, not os.environ.
-            self._pip(self._pip_deps_command(), cwd=data)
+            for cmd in self._pip_deps_commands():
+                self._pip(cmd, cwd=data)
 
             self._step("Installing pymetis (editable)…")
             # metiswise (Archive tab) depends on ``pymetis``, which is just the
             # pip build of the clone above; installing it editable makes it
-            # importable in-process and satisfies that dependency.  The step
-            # above installed its dependencies, so nothing is fetched here.
+            # importable in-process and satisfies that dependency.  Only the ESO
+            # packages' own dependencies are fetched here, from the default index.
             self._pip(
                 [sys.executable, "-m", "pip", "install", "--editable", str(pipeline / "metisp" / "pymetis")],
                 cwd=data,
@@ -1241,6 +1249,9 @@ class Uninstaller:
             return False
 
     def _run_steps(self) -> bool:
+        from keyring import errors as keyring_errors
+
+        from . import archive
         from . import credentials as credstore
         from .archive import METISWISE_PACKAGES
 
@@ -1296,12 +1307,20 @@ class Uninstaller:
                 deleter()
                 self._log(f"Removed {label} credentials from the keyring.\n", "")
             except credstore.CredentialsUnavailable as exc:
-                # A missing keyring backend is not fatal — there is simply
-                # nothing persisted to clear.
-                self._log(
-                    f"Could not clear {label} credentials: {exc}\n",
-                    "yellow",
-                )
+                if isinstance(exc.__cause__, keyring_errors.NoKeyringError):
+                    # No backend at all: nothing was ever persisted.
+                    self._log(f"Could not clear {label} credentials: {exc}\n", "yellow")
+                else:
+                    ok = False
+                    self._log(f"✗ Could not clear {label} credentials: {exc}\n", "red")
+
+        try:
+            cfg = archive.scrub_env_cfg()
+            if cfg:
+                self._log(f"Removed archive credentials from {cfg}\n", "")
+        except Exception as exc:
+            ok = False
+            self._log(f"✗ Failed to scrub Environment.cfg: {exc}\n", "red")
 
         if ok:
             self._log("\n✓ Uninstall complete.\n", "green")
@@ -1410,9 +1429,9 @@ class Uninstaller:
         return ok
 
     def _cleanup_edps(self) -> None:
-        """If the install backed up a pre-existing config, restore it; otherwise
-        the install created the whole EDPS state, so remove it entirely
-        (config dir + the base_dir bookkeeping/data directory).
+        """If the install backed up a pre-existing config, restore it; otherwise, if
+        the config is MTR's and unedited, remove the whole EDPS state (config dir +
+        the base_dir bookkeeping/data directory). Any other config is the user's and is kept.
 
         Later configs the install set aside (``application.properties_backup.<time>``)
         are always kept, and listed.
@@ -1432,8 +1451,22 @@ class Uninstaller:
             backup.rename(props)
             self._log(f"Restored original {props} from backup.\n", "green")
             return
-        # No backup → install owns everything here. Resolve the bookkeeping dir
-        # from the config *before* deleting it.
+        # No backup: only MTR's unedited config proves the install made this EDPS state
+        # (a restored, hand-edited or pre-marker config is the user's).
+        if not props.exists():
+            self._log(f"{props} does not exist — nothing to remove.\n", "")
+            return
+        try:
+            ours = _is_pristine_mtr_config(props.read_text())
+        except (OSError, UnicodeDecodeError):
+            ours = False
+        if not ours:
+            self._log(
+                f"{props} is not MTR's unedited config, so {edps_dir} and its EDPS data are left in place.\n",
+                "yellow",
+            )
+            return
+        # Resolve the bookkeeping dir from the config *before* deleting it.
         base_dir = self._edps_base_dir(props)
         # base_dir comes from a user-editable file: vet both targets before
         # deleting either, with the same guard as the data directory.
@@ -1539,7 +1572,8 @@ def uninstall_summary() -> str:
         f"• delete MTR's files in its data directory ({root}),\n"
         "  including the runs under output/ (other files there are kept)\n"
         "• restore or remove the EDPS configuration\n"
-        "• delete stored archive credentials from the OS keyring\n"
+        "• delete stored archive credentials from the OS keyring and ~/.awe/Environment.cfg\n"
+        "  (other settings there are kept)\n"
         f"{notes}\n\n"
         "Transitive sub-dependencies are not removed. Continue?"
     )

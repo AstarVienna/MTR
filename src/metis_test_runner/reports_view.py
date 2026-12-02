@@ -238,7 +238,7 @@ class ReportsTab(QWidget):
         self.run_combo = QComboBox()
         self.run_combo.setProperty("fontsize", "large")
         self.run_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.run_combo.currentIndexChanged.connect(self._load)
+        self.run_combo.currentIndexChanged.connect(lambda _i: self._load())  # the index is not `force`
         browse = QPushButton("Browse…")
         browse.setProperty("role", "browse")
         browse.clicked.connect(self._browse)

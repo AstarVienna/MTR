@@ -346,11 +346,11 @@ class TestEdpsConfigLifecycle:
 
 
 # ---------------------------------------------------------------------------
-# Installer._pip_deps_command — pipeline dependency pip argv
+# Installer._pip_deps_commands — pipeline dependency pip argvs
 # ---------------------------------------------------------------------------
 
 
-class TestPipDepsCommand:
+class TestPipDepsCommands:
     PYMETIS_DEPS = ["pycpl>=1.0.4.post4,<1.0.5", "edps", "pyesorex", "adari_core", "numpy"]
 
     def _cmd(self, tmp_path, monkeypatch, pyproject=None):
@@ -361,38 +361,42 @@ class TestPipDepsCommand:
             pyproject or f'[project]\nname = "pymetis"\ndependencies = [{deps}]\n'
         )
         monkeypatch.setenv("METIS_PIPELINE_DIR", str(tmp_path))
-        return installer.Installer._pip_deps_command()
+        return installer.Installer._pip_deps_commands()
 
     def test_runs_pip_in_mtrs_own_interpreter(self, tmp_path, monkeypatch):
-        cmd = self._cmd(tmp_path, monkeypatch)
-        assert cmd[0] == sys.executable
-        assert cmd[1:4] == ["-m", "pip", "install"]
+        for cmd in self._cmd(tmp_path, monkeypatch):
+            assert cmd[0] == sys.executable
+            assert cmd[1:4] == ["-m", "pip", "install"]
 
-    def test_installs_pymetis_deps_verbatim(self, tmp_path, monkeypatch):
-        # The clone's pyproject is the truth for the pipeline deps and the
-        # pycpl range; MTR adds only its own pins.
-        cmd = self._cmd(tmp_path, monkeypatch)
-        assert cmd[-len(self.PYMETIS_DEPS) - 2 : -2] == self.PYMETIS_DEPS
-        assert cmd[-2:] == installer.Installer.PIP_REQUIREMENTS
+    def test_index_packages_come_from_their_indexes_alone(self, tmp_path, monkeypatch):
+        # None is on PyPI: next to it, whoever registers the name there wins (dependency confusion).
+        from metis_test_runner.installer import ESO_INDEX, PYCPL_INDEX
+
+        vendor, public = self._cmd(tmp_path, monkeypatch)
+        assert vendor[vendor.index("--index-url") + 1] == PYCPL_INDEX
+        assert vendor[vendor.index("--extra-index-url") + 1] == ESO_INDEX
+        assert "--no-deps" in vendor
+        assert vendor[-4:] == self.PYMETIS_DEPS[:4]  # verbatim: the clone sets the pycpl range
+        assert not any("index-url" in a for a in public)
+
+    def test_installs_the_other_deps_verbatim_with_mtrs_pins(self, tmp_path, monkeypatch):
+        _, public = self._cmd(tmp_path, monkeypatch)
+        assert public[-3:] == ["numpy", *installer.Installer.PIP_REQUIREMENTS]
+
+    def test_without_index_packages_only_the_public_command_runs(self, tmp_path, monkeypatch):
+        pyproject = '[project]\nname = "pymetis"\ndependencies = ["numpy"]\n'
+        assert len(self._cmd(tmp_path, monkeypatch, pyproject)) == 1
 
     def test_upgrade_flag_present(self, tmp_path, monkeypatch):
         # Without --upgrade an already-installed older edps would survive as
         # "Requirement already satisfied".
-        assert "--upgrade" in self._cmd(tmp_path, monkeypatch)
-
-    def test_both_extra_indexes_present(self, tmp_path, monkeypatch):
-        from metis_test_runner.installer import ESO_INDEX, PYCPL_INDEX
-
-        cmd = self._cmd(tmp_path, monkeypatch)
-        assert cmd.count("--extra-index-url") == 2
-        assert PYCPL_INDEX in cmd
-        assert ESO_INDEX in cmd
+        assert all("--upgrade" in cmd for cmd in self._cmd(tmp_path, monkeypatch))
 
     def test_scopesim_stays_pinned(self, tmp_path, monkeypatch):
         # The version itself is not asserted so a routine bump needn't touch tests.
-        cmd = self._cmd(tmp_path, monkeypatch)
+        _, public = self._cmd(tmp_path, monkeypatch)
         for dist in ("scopesim", "scopesim_templates"):
-            assert any(a.startswith(f"{dist}==") for a in cmd)
+            assert any(a.startswith(f"{dist}==") for a in public)
 
     def test_ref_without_declared_deps_is_rejected(self, tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="no \\[project\\] dependencies"):
@@ -478,7 +482,7 @@ class TestUninstallEdpsCleanup:
         book = tmp_path / "EDPS_store"
         book.mkdir()
         (book / "db.json").write_text("{}")
-        self._seed(tmp_path, f"port=4444\nbase_dir={book}\n")
+        self._seed(tmp_path, installer._mark_edps_config(f"port=4444\nbase_dir={book}\n"))
         self._make_worker()._cleanup_edps()
         assert not (tmp_path / ".edps").exists()
         assert not book.exists()
@@ -488,10 +492,30 @@ class TestUninstallEdpsCleanup:
         monkeypatch.setenv("HOME", str(tmp_path))
         default_book = tmp_path / "EDPS_data"
         default_book.mkdir()
-        self._seed(tmp_path, "port=4444\n")
+        self._seed(tmp_path, installer._mark_edps_config("port=4444\n"))
         self._make_worker()._cleanup_edps()
         assert not (tmp_path / ".edps").exists()
         assert not default_book.exists()
+
+    @pytest.mark.parametrize("mark", [False, True], ids=["user's", "edited MTR"])
+    def test_keeps_a_config_that_is_not_mtrs_unedited_one(self, tmp_path, monkeypatch, mark):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        book = tmp_path / "EDPS_data"
+        book.mkdir()
+        text = f"port=4444\nbase_dir={book}\n"
+        props = self._seed(tmp_path, installer._mark_edps_config(text) + "port=5555\n" if mark else text)
+        self._make_worker()._cleanup_edps()
+        assert props.exists() and book.exists()
+
+    def test_a_second_uninstall_keeps_the_restored_config_and_its_data(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOME", str(tmp_path))
+        data = tmp_path / "my_edps_data"
+        data.mkdir()
+        mine = f"port=1111\nbase_dir={data}\n"
+        props = self._seed(tmp_path, installer._mark_edps_config("port=4444\n"), backup=mine)
+        self._make_worker()._cleanup_edps()
+        self._make_worker()._cleanup_edps()
+        assert props.read_text() == mine and data.exists()
 
     @pytest.mark.parametrize("value", [".", "relative/dir", "/", "HOME"])
     def test_refuses_an_unsafe_base_dir_and_deletes_nothing(self, tmp_path, monkeypatch, value):
@@ -499,7 +523,9 @@ class TestUninstallEdpsCleanup:
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.chdir(tmp_path)
         (tmp_path / "relative" / "dir").mkdir(parents=True)
-        self._seed(tmp_path, f"base_dir={tmp_path if value == 'HOME' else value}\n")
+        self._seed(
+            tmp_path, installer._mark_edps_config(f"base_dir={tmp_path if value == 'HOME' else value}\n")
+        )
         with pytest.raises(RuntimeError, match="Refusing to remove"):
             self._make_worker()._cleanup_edps()
         assert (tmp_path / ".edps" / "application.properties").exists()
@@ -707,6 +733,71 @@ class TestUninstallRemoveDataDir:
         assert installer.Uninstaller(log=lambda text, _c: logs.append(text)).run() is False
         assert any("finished with errors" in line for line in logs)
         assert not any("Uninstall complete" in line for line in logs)
+
+
+class TestUninstallKeyringCleanup:
+    def _run(self, monkeypatch, tmp_path, delete):
+        from metis_test_runner import credentials
+
+        data = tmp_path / "data"
+        monkeypatch.setattr(paths, "data_dir", lambda create=True: data)
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setattr(installer.Uninstaller, "_ensure_pip", lambda self: None)
+        monkeypatch.setattr(installer.Uninstaller, "_run", lambda self, cmd, timeout=300: None)
+        monkeypatch.setattr(installer.Uninstaller, "_cleanup_edps", lambda self: None)
+        monkeypatch.setattr(credentials, "delete_pip_credentials", lambda: None)
+        monkeypatch.setattr(credentials, "delete_db_credentials", delete)
+        logs = []
+        return installer.Uninstaller(log=lambda t, _c: logs.append(t)).run(), logs
+
+    @staticmethod
+    def _raiser(cause):
+        from metis_test_runner import credentials
+
+        def delete():
+            try:
+                raise cause
+            except Exception as exc:
+                raise credentials.CredentialsUnavailable("boom") from exc
+
+        return delete
+
+    def test_locked_keyring_is_an_error(self, tmp_path, monkeypatch):
+        ok, logs = self._run(monkeypatch, tmp_path, self._raiser(RuntimeError("locked")))
+        assert ok is False
+        assert any("Could not clear archive DB" in t for t in logs)
+
+    def test_no_backend_is_not_an_error(self, tmp_path, monkeypatch):
+        from keyring.errors import NoKeyringError
+
+        ok, _ = self._run(monkeypatch, tmp_path, self._raiser(NoKeyringError()))
+        assert ok is True
+
+    def test_environment_cfg_credentials_are_scrubbed(self, tmp_path, monkeypatch):
+        from metis_test_runner import archive
+
+        cfg = tmp_path / ".awe" / "Environment.cfg"
+        cfg.parent.mkdir()
+        cfg.write_text("[global]\ndatabase_user = bob\ndatabase_password = pw\ndata_server = keep\n")
+        ok, logs = self._run(monkeypatch, tmp_path, lambda: None)
+        assert ok is True
+        text = cfg.read_text()
+        assert "database_user" not in text and "pw" not in text and "data_server = keep" in text
+        assert any("Removed archive credentials from" in t for t in logs)
+        assert archive.env_cfg_path() == cfg
+
+    def test_scrub_failure_is_an_error(self, tmp_path, monkeypatch):
+        from metis_test_runner import archive
+
+        def boom():
+            raise OSError("ro")
+
+        monkeypatch.setattr(archive, "scrub_env_cfg", boom)
+        ok, _ = self._run(monkeypatch, tmp_path, lambda: None)
+        assert ok is False
+
+    def test_summary_mentions_environment_cfg(self):
+        assert "Environment.cfg" in installer.uninstall_summary()
 
 
 # ---------------------------------------------------------------------------
@@ -1444,6 +1535,12 @@ class TestStreamSubprocess:
         installer.stream_subprocess([sys.executable, "-c", "pass"], on_line=on_line)
         assert out[0].startswith("$ ")
 
+    def test_non_utf8_output_does_not_abort(self):
+        out, on_line = self._lines()
+        script = "import sys; sys.stdout.buffer.write(b'bad \\xff\\nafter\\n')"
+        installer.stream_subprocess([sys.executable, "-c", script], on_line=on_line)
+        assert "bad �\n" in out and "after\n" in out
+
     def test_nonzero_exit_raises(self):
         _, on_line = self._lines()
         with pytest.raises(RuntimeError, match="exited 3"):
@@ -2012,7 +2109,7 @@ class TestEdpsConfigSafety:
 
     def test_uninstall_keeps_set_aside_configs(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HOME", str(tmp_path))
-        props = self._seed(tmp_path, "port=4444\n")
+        props = self._seed(tmp_path, installer._mark_edps_config("port=4444\n"))
         props.with_name("application.properties_backup.20260101T000000").write_text("port=2222\n")
         (tmp_path / "EDPS_data").mkdir()
         installer.Uninstaller()._cleanup_edps()
