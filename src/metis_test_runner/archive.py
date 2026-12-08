@@ -345,107 +345,6 @@ def read_env_cfg() -> dict[str, str]:
     return values
 
 
-def write_env_cfg(
-    database_user: str,
-    database_password: str,
-    project: str,
-    database_tablespacename: str,
-    database_name: str,
-) -> Path:
-    """Write the five ``[global]`` fields into ``~/.awe/Environment.cfg``.
-
-    Legacy/headless path: the GUI no longer calls this (credentials live
-    in the OS keyring and are injected via ``apply_db_credentials``), but
-    it remains for keyring-less setups where the file is the only store.
-
-    All other keys — ``data_server``, ``data_port``, ``data_protocol``,
-    etc. — are intentionally left out so they inherit from the
-    MetisWISE-packaged default (``metis-ds.hpc.rug.nl:8013``, https).
-
-    When the file already exists, existing keys are patched in place,
-    preserving surrounding comments and unrelated keys.  Missing keys
-    are appended to the ``[global]`` section (which is created if absent).
-    """
-    values = {
-        "database_user": database_user,
-        "database_password": database_password,
-        "project": project,
-        "database_tablespacename": database_tablespacename,
-        "database_name": database_name,
-    }
-    # A value containing a newline would inject arbitrary config lines into
-    # [global] — e.g. a pasted password ending in "\ndata_protocol : http"
-    # would silently downgrade commonwise's transport to cleartext.
-    for key, value in values.items():
-        if "\n" in value or "\r" in value:
-            raise ValueError(
-                f"{key} must not contain a newline (it would inject additional configuration lines)."
-            )
-
-    cfg = env_cfg_path()
-    cfg.parent.mkdir(mode=0o700, exist_ok=True)
-    # mkdir(mode=) is masked by umask and does nothing for an existing dir,
-    # so fix up the permissions explicitly.
-    try:
-        os.chmod(cfg.parent, 0o700)
-    except OSError:
-        pass
-
-    if not cfg.exists():
-        lines = ["[global]"] + [f"{k} : {v}" for k, v in values.items()]
-        paths.write_text_atomic(cfg, "\n".join(lines) + "\n", mode=0o600)
-        return cfg
-
-    text = cfg.read_text()
-    lines = text.splitlines()
-
-    # Locate [global] section boundaries.
-    global_start = -1
-    global_end = len(lines)
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped == "[global]":
-            global_start = idx
-            continue
-        if global_start >= 0 and stripped.startswith("[") and stripped.endswith("]"):
-            global_end = idx
-            break
-
-    if global_start < 0:
-        # No [global] section — append one.
-        if lines and lines[-1] != "":
-            lines.append("")
-        lines.append("[global]")
-        for k, v in values.items():
-            lines.append(f"{k} : {v}")
-        paths.write_text_atomic(cfg, "\n".join(lines) + "\n", mode=0o600)
-        return cfg
-
-    # Patch keys that exist inside [global]; remember which ones we handled.
-    seen: set[str] = set()
-    for idx in range(global_start + 1, global_end):
-        raw = lines[idx]
-        stripped = raw.strip()
-        if not stripped or stripped.startswith(("#", ";")):
-            continue
-        m = re.match(r"([A-Za-z_][A-Za-z0-9_]*)\s*([:=])\s*(.*)$", stripped)
-        if not m:
-            continue
-        key, sep = m.group(1), m.group(2)
-        if key in values:
-            lines[idx] = f"{key} {sep} {values[key]}"
-            seen.add(key)
-
-    # Append any still-missing keys at the end of [global].
-    missing = [k for k in values if k not in seen]
-    if missing:
-        insertion = [f"{k} : {values[k]}" for k in missing]
-        lines = lines[:global_end] + insertion + lines[global_end:]
-
-    paths.write_text_atomic(cfg, "\n".join(lines) + "\n", mode=0o600)
-    return cfg
-
-
 def scrub_env_cfg() -> Path | None:
     """Remove the five managed keys from ``~/.awe/Environment.cfg``.
 
@@ -468,7 +367,7 @@ def scrub_env_cfg() -> Path | None:
         return None
     lines = text.splitlines()
 
-    # Locate [global] section boundaries (same scan as write_env_cfg).
+    # Locate [global] section boundaries (same scan as read_env_cfg).
     global_start = -1
     global_end = len(lines)
     for idx, line in enumerate(lines):

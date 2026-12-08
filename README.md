@@ -70,8 +70,8 @@ with local changes is confirmed interactively, or needs `--discard-changes` when
 not on a terminal. To keep local changes, use
 [your own checkout](#own-checkout) instead. `mtr-install` needs `git`.
 
-On ARM Linux (aarch64) MTR installs without the GUI, since the pinned PyQt6 has no
-build there, and `mtr-install` compiles `synphot` from source, which needs a C
+On ARM Linux (aarch64) MTR installs without the GUI, since PyQt6's ARM builds need
+glibc 2.39 or newer, and `mtr-install` compiles `synphot` from source, which needs a C
 compiler and Python headers (e.g. `sudo apt install gcc python3-dev`).
 
 

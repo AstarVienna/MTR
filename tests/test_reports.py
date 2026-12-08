@@ -328,3 +328,28 @@ class TestAsyncReportsTab:
         tab.show_run(layout.run, force=True)
         _wait(lambda: len(tab.calls) == 2)
         _wait(lambda: "image(s)" in tab.status.text())
+
+
+_QUIT_MID_SCAN = """
+import sys, time
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication
+from metis_test_runner.reports_view import start_job
+app = QApplication(sys.argv)
+start_job(lambda: time.sleep(1.0), 1, lambda *_: None)
+QTimer.singleShot(100, app.quit)
+sys.exit(app.exec())
+"""
+
+
+def test_quitting_mid_scan_exits_cleanly():
+    # The scan's late emit hit deleted Qt objects during interpreter shutdown and aborted (exit 134).
+    import os
+    import subprocess
+    import sys
+
+    env = os.environ | {"QT_QPA_PLATFORM": "offscreen"}
+    cp = subprocess.run(
+        [sys.executable, "-c", _QUIT_MID_SCAN], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert cp.returncode == 0, cp.stderr

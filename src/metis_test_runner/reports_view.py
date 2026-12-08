@@ -47,7 +47,10 @@ class _Job(QRunnable):
             result, error = self.fn(), None
         except Exception as e:  # reported to the GUI, never raised in a slot
             result, error = None, e
-        self.signals.done.emit(self.token, result, error)
+        try:
+            self.signals.done.emit(self.token, result, error)
+        except RuntimeError:  # the app quit mid-scan and Qt objects are gone; raising here aborts
+            pass
 
 
 _LIVE: set[_Job] = set()

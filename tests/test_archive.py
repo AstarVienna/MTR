@@ -52,6 +52,14 @@ _FIVE = {
 # fmt: on
 
 
+def _write_cfg():
+    """Create a legacy ~/.awe/Environment.cfg holding the five fields."""
+    cfg = Path.home() / ".awe" / "Environment.cfg"
+    cfg.parent.mkdir(exist_ok=True)
+    cfg.write_text("[global]\n" + "".join(f"{k} : {v}\n" for k, v in _FIVE.items()))
+    return cfg
+
+
 @pytest.fixture(autouse=True)
 def _stub_keyring(monkeypatch):
     """Never touch the real OS keyring; default to a stocked store.
@@ -251,98 +259,6 @@ class TestResetDbConnection:
 # ---------------------------------------------------------------------------
 
 
-class TestWriteEnvCfg:
-    def test_creates_new_file(self, tmp_path):
-        with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            cfg = archive.write_env_cfg(**_FIVE)
-        assert cfg.exists()
-        text = cfg.read_text()
-        assert text.startswith("[global]")
-        for key, value in _FIVE.items():
-            assert f"{key} : {value}" in text
-
-    def test_creates_awe_dir(self, tmp_path):
-        with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
-        assert (tmp_path / ".awe").is_dir()
-
-    def test_only_five_keys_when_creating(self, tmp_path):
-        """Nothing else is written — data_server, port, protocol, etc.
-        inherit from the MetisWISE default."""
-        with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            cfg = archive.write_env_cfg(**_FIVE)
-        text = cfg.read_text()
-        assert "data_server" not in text
-        assert "data_port" not in text
-        assert "data_protocol" not in text
-        assert "database_engine" not in text
-
-    def test_patches_existing_global_section(self, tmp_path):
-        awe = tmp_path / ".awe"
-        awe.mkdir()
-        cfg = awe / "Environment.cfg"
-        cfg.write_text(
-            "# a comment\n"
-            "[global]\n"
-            "database_user : OLDUSER\n"
-            "database_password : OLDPASS\n"
-            "project : OLDPROJ\n"
-            "database_tablespacename : oldspace\n"
-            "database_name : old.example.com/db\n"
-            "data_server : remote.example.com\n"
-            "data_port : 8013\n"
-        )
-        with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
-        text = cfg.read_text()
-        # Updated values present
-        for key, value in _FIVE.items():
-            assert f"{key} : {value}" in text
-        # Unrelated keys preserved
-        assert "data_server : remote.example.com" in text
-        assert "data_port : 8013" in text
-        # Comment preserved
-        assert "# a comment" in text
-        # Old values gone
-        assert "OLDUSER" not in text
-        assert "old.example.com" not in text
-
-    def test_appends_missing_keys_to_existing_global(self, tmp_path):
-        awe = tmp_path / ".awe"
-        awe.mkdir()
-        cfg = awe / "Environment.cfg"
-        cfg.write_text("[global]\ndatabase_user : A\ndata_server : remote.example.com\n")
-        with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
-        text = cfg.read_text()
-        for key, value in _FIVE.items():
-            assert f"{key} : {value}" in text
-        assert "data_server : remote.example.com" in text
-
-    def test_creates_global_when_absent(self, tmp_path):
-        awe = tmp_path / ".awe"
-        awe.mkdir()
-        cfg = awe / "Environment.cfg"
-        cfg.write_text("[other]\nkey : value\n")
-        with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
-        text = cfg.read_text()
-        assert "[other]" in text
-        assert "[global]" in text
-        for key, value in _FIVE.items():
-            assert f"{key} : {value}" in text
-
-    def test_handles_equals_separator(self, tmp_path):
-        awe = tmp_path / ".awe"
-        awe.mkdir()
-        cfg = awe / "Environment.cfg"
-        cfg.write_text("[global]\ndatabase_user = OLDUSER\n")
-        with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
-        text = cfg.read_text()
-        assert "database_user = AWTEST" in text
-
-
 class TestReadEnvCfg:
     def test_missing_file(self, tmp_path):
         with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
@@ -381,7 +297,7 @@ class TestReadEnvCfg:
 
     def test_round_trip(self, tmp_path):
         with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
+            _write_cfg()
             values = archive.read_env_cfg()
         assert values == _FIVE
 
@@ -469,7 +385,7 @@ class TestEnsureCredentialsApplied:
 
         monkeypatch.setattr(credentials, "get_db_credentials", _raise)
         with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
+            _write_cfg()
             archive._ensure_credentials_applied()
         assert os.environ["database_user"] == _FIVE["database_user"]
 
@@ -546,7 +462,7 @@ class TestScrubEnvCfg:
 
     def test_write_then_scrub_round_trip(self, tmp_path):
         with patch("metis_test_runner.archive.Path.home", return_value=tmp_path):
-            archive.write_env_cfg(**_FIVE)
+            _write_cfg()
             assert archive.scrub_env_cfg() is not None
             assert archive.read_env_cfg() == {k: "" for k in archive.ENV_CFG_FIELDS}
 
@@ -1585,82 +1501,6 @@ class TestTaskProductsConsistency:
             }
         )
         assert uncoverable == []
-
-
-# ---------------------------------------------------------------------------
-# write_env_cfg — permissions, atomicity, injection
-# ---------------------------------------------------------------------------
-
-
-class TestEnvCfgFilePermissions:
-    """The file holds a password in cleartext, so mode matters on every path,
-    not just on creation."""
-
-    def _write(self, tmp_path, monkeypatch, **over):
-        cfg = tmp_path / ".awe" / "Environment.cfg"
-        monkeypatch.setattr(archive, "env_cfg_path", lambda: cfg)
-        fields = {
-            "database_user": "u",
-            "database_password": "pw",
-            "project": "P",
-            "database_tablespacename": "ts",
-            "database_name": "db",
-        }
-        fields.update(over)
-        archive.write_env_cfg(**fields)
-        return cfg
-
-    def test_new_file_is_0600(self, tmp_path, monkeypatch):
-        cfg = self._write(tmp_path, monkeypatch)
-        assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
-
-    def test_existing_world_readable_file_is_tightened(self, tmp_path, monkeypatch):
-        """Regression: the update path never chmod-ed, so a pre-existing 0644
-        legacy file kept the password world-readable."""
-        cfg = tmp_path / ".awe" / "Environment.cfg"
-        cfg.parent.mkdir(parents=True)
-        cfg.write_text("[global]\ndatabase_user : old\n")
-        cfg.chmod(0o644)
-        self._write(tmp_path, monkeypatch)
-        assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
-
-    def test_append_path_is_also_0600(self, tmp_path, monkeypatch):
-        cfg = tmp_path / ".awe" / "Environment.cfg"
-        cfg.parent.mkdir(parents=True)
-        cfg.write_text("[global]\nunrelated : keep\n")
-        cfg.chmod(0o644)
-        self._write(tmp_path, monkeypatch)
-        assert stat.S_IMODE(cfg.stat().st_mode) == 0o600
-        assert "unrelated : keep" in cfg.read_text()
-
-    def test_parent_dir_is_0700(self, tmp_path, monkeypatch):
-        cfg = self._write(tmp_path, monkeypatch)
-        assert stat.S_IMODE(cfg.parent.stat().st_mode) == 0o700
-
-    @pytest.mark.parametrize(
-        "evil",
-        [
-            "pw\ndata_protocol : http",  # downgrade the transport to cleartext
-            "pw\r\ndata_server : evil.test",
-            "pw\rinjected : 1",
-        ],
-    )
-    def test_newline_in_a_value_is_rejected(self, tmp_path, monkeypatch, evil):
-        with pytest.raises(ValueError, match="newline"):
-            self._write(tmp_path, monkeypatch, database_password=evil)
-
-    def test_rejected_write_leaves_the_file_untouched(self, tmp_path, monkeypatch):
-        cfg = tmp_path / ".awe" / "Environment.cfg"
-        cfg.parent.mkdir(parents=True)
-        cfg.write_text("[global]\ndatabase_user : original\n")
-        with pytest.raises(ValueError):
-            self._write(tmp_path, monkeypatch, database_password="a\nb")
-        assert "original" in cfg.read_text()
-
-    def test_no_temp_files_left_behind(self, tmp_path, monkeypatch):
-        cfg = self._write(tmp_path, monkeypatch)
-        leftovers = [p.name for p in cfg.parent.iterdir() if p.name != cfg.name]
-        assert leftovers == []
 
 
 class TestWriteTextAtomic:
