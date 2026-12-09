@@ -372,15 +372,21 @@ class TestPipDepsCommands:
         # None is on PyPI: next to it, whoever registers the name there wins (dependency confusion).
         from metis_test_runner.installer import ESO_INDEX, PYCPL_INDEX
 
-        vendor, public = self._cmd(tmp_path, monkeypatch)
+        build, vendor, public = self._cmd(tmp_path, monkeypatch)
         assert vendor[vendor.index("--index-url") + 1] == PYCPL_INDEX
         assert vendor[vendor.index("--extra-index-url") + 1] == ESO_INDEX
         assert "--no-deps" in vendor
         assert vendor[-4:] == self.PYMETIS_DEPS[:4]  # verbatim: the clone sets the pycpl range
-        assert not any("index-url" in a for a in public)
+        assert not any("index-url" in a for a in build + public)
+
+    def test_sdists_build_with_setuptools_from_the_default_index(self, tmp_path, monkeypatch):
+        # An isolated build would fetch setuptools from the vendor indexes, which lack it.
+        build, vendor, _ = self._cmd(tmp_path, monkeypatch)
+        assert build[-2:] == installer.Installer.BUILD_REQUIREMENTS
+        assert "--no-build-isolation" in vendor
 
     def test_installs_the_other_deps_verbatim_with_mtrs_pins(self, tmp_path, monkeypatch):
-        _, public = self._cmd(tmp_path, monkeypatch)
+        _, _, public = self._cmd(tmp_path, monkeypatch)
         assert public[-3:] == ["numpy", *installer.Installer.PIP_REQUIREMENTS]
 
     def test_without_index_packages_only_the_public_command_runs(self, tmp_path, monkeypatch):
@@ -394,7 +400,7 @@ class TestPipDepsCommands:
 
     def test_scopesim_stays_pinned(self, tmp_path, monkeypatch):
         # The version itself is not asserted so a routine bump needn't touch tests.
-        _, public = self._cmd(tmp_path, monkeypatch)
+        public = self._cmd(tmp_path, monkeypatch)[-1]
         for dist in ("scopesim", "scopesim_templates"):
             assert any(a.startswith(f"{dist}==") for a in public)
 

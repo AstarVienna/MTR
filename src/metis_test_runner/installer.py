@@ -515,6 +515,9 @@ class Installer:
         "scopesim_templates==0.9.0",
     ]
 
+    #: Build backend of the ESO sdists (edps, pyesorex, adari_core), from the default index.
+    BUILD_REQUIREMENTS = ["setuptools>=45", "wheel"]
+
     #: A pip install is stopped after this long in total, or this long without output.
     PIP_TIMEOUT_S = 3600
     PIP_IDLE_TIMEOUT_S = 600
@@ -542,9 +545,21 @@ class Installer:
         pip = [sys.executable, "-m", "pip", "install", "--upgrade"]
         cmds = [[*pip, *public, *cls.PIP_REQUIREMENTS]]
         if ours:
-            cmds.insert(
-                0, [*pip, "--no-deps", "--index-url", PYCPL_INDEX, "--extra-index-url", ESO_INDEX, *ours]
-            )
+            # ESO ships sdists only; their setuptools comes from PyPI beforehand, since an
+            # isolated build would fetch it from the vendor indexes, which lack it.
+            cmds[:0] = [
+                [*pip, *cls.BUILD_REQUIREMENTS],
+                [
+                    *pip,
+                    "--no-deps",
+                    "--no-build-isolation",
+                    "--index-url",
+                    PYCPL_INDEX,
+                    "--extra-index-url",
+                    ESO_INDEX,
+                    *ours,
+                ],
+            ]
         return cmds
 
     # ── public ──────────────────────────────────────────────────────────────
