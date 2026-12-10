@@ -13,6 +13,7 @@ Covers:
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -34,7 +35,7 @@ _DB_MOCKS = {
 }
 
 # Mocks for the modules imported by _ensure_metiswise_imports().  With
-# metiswise 0.0.4 this is just ``metiswise.main.aweimports`` (which pulls in
+# metiswise >=0.0.4 this is just ``metiswise.main.aweimports`` (which pulls in
 # metis_drld + pymetis via real pip packages); no codes.drld_parser shim.
 _IMPORT_MOCKS = {
     "metiswise.main.aweimports": MagicMock(),
@@ -118,16 +119,17 @@ class TestMetisWISEAvailable:
 
 class TestPipelinePymetisInstalled:
     @pytest.mark.parametrize(
-        ("direct_url", "expected"),
+        ("direct_url", "version", "expected"),
         [
-            ('{"url": "file:///x", "dir_info": {"editable": true}}', True),
-            ('{"url": "file:///x", "dir_info": {}}', False),
-            (None, False),  # from an index, e.g. PyPI's graph-partitioning pymetis
-            ("not json", False),
+            ('{"url": "file:///x", "dir_info": {"editable": true}}', "0.4.1.post166.dev0+f5bdf173", True),
+            ('{"url": "file:///x", "dir_info": {"editable": true}}', "0.1.0", False),  # before 2026-11-04
+            ('{"url": "file:///x", "dir_info": {}}', "0.4.1", False),
+            (None, "2025.2.2", False),  # from an index, e.g. PyPI's graph-partitioning pymetis
+            ("not json", "0.4.1", False),
         ],
     )
-    def test_only_an_editable_install_counts(self, direct_url, expected):
-        dist = MagicMock()
+    def test_only_a_recent_editable_install_counts(self, direct_url, version, expected):
+        dist = MagicMock(version=version)
         dist.read_text.return_value = direct_url
         with patch.object(archive.metadata, "distribution", return_value=dist):
             assert archive.pipeline_pymetis_installed() is expected
@@ -154,13 +156,20 @@ class TestInstallMetisWiseCommands:
         own, _ = archive.install_metiswise_commands()
         assert own[own.index("--index-url") + 1] == "https://pip.entropynaut.com/packages/"
         assert "--no-deps" in own and "--extra-index-url" not in own
-        assert own[-4:] == ["metiswise>=0.0.5", "commonwise", "metis-drld", "dataserverwise"]
+        assert own[-3:] == ["metiswise>=0.0.6", "commonwise", "metis-drld"]
+
+    def test_own_packages_are_upgraded(self):
+        # An older commonwise left in place fails metiswise's lower bound, which PyPI cannot satisfy.
+        own, _ = archive.install_metiswise_commands()
+        assert "--upgrade" in own
+
+    def test_uninstall_still_removes_dataserverwise(self):
+        assert "dataserverwise" in archive.METISWISE_PACKAGES
 
     def test_rest_resolves_from_the_default_index_without_upgrade(self):
-        # >=0.0.5 depends on the cloned ``pymetis``, not ``eso-pymetis``. Without --upgrade
-        # pip keeps the installed packages and only fetches what is missing.
+        # Without --upgrade pip keeps the installed packages and only fetches what is missing.
         _, rest = archive.install_metiswise_commands()
-        assert rest[4:] == ["metiswise>=0.0.5"]
+        assert rest[4:] == ["metiswise>=0.0.6"]
 
     def test_does_not_include_pymetis(self):
         cmds = archive.install_metiswise_commands()
@@ -641,6 +650,13 @@ class TestQueryArchive:
 # ---------------------------------------------------------------------------
 
 
+def _raw_mock(found=()):
+    """A ``Raw`` class whose filename query returns *found*."""
+    raw = MagicMock()
+    raw.filename.__eq__ = MagicMock(return_value=list(found))
+    return raw
+
+
 class TestDownloadFile:
     def test_download_success(self, tmp_path):
         src_dir = tmp_path / "retrieve_dir"
@@ -665,6 +681,7 @@ class TestDownloadFile:
                 "metiswise": MagicMock(),
                 "metiswise.main": MagicMock(),
                 "metiswise.main.dataitem": MagicMock(DataItem=mock_dataitem),
+                "metiswise.main.raw": MagicMock(Raw=_raw_mock()),
             },
         ):
             import importlib
@@ -677,6 +694,30 @@ class TestDownloadFile:
             assert result.exists()
             mock_item.retrieve.assert_called_once()
 
+            importlib.reload(archive)
+
+    def test_raw_hidden_from_dataitem_queries_is_found(self, tmp_path):
+        (tmp_path / "raw.fits").write_bytes(b"raw")
+        item = MagicMock(filename="raw.fits", pathname=str(tmp_path))
+        mock_dataitem = MagicMock()
+        mock_dataitem.filename.__eq__ = MagicMock(return_value=[])
+
+        with patch.dict(
+            "sys.modules",
+            {
+                **_DB_MOCKS,
+                **_IMPORT_MOCKS,
+                "metiswise": MagicMock(),
+                "metiswise.main": MagicMock(),
+                "metiswise.main.dataitem": MagicMock(DataItem=mock_dataitem),
+                "metiswise.main.raw": MagicMock(Raw=_raw_mock([item])),
+            },
+        ):
+            import importlib
+
+            importlib.reload(archive)
+            result = archive.download_file("raw.fits", tmp_path / "out")
+            assert result is not None and result.read_bytes() == b"raw"
             importlib.reload(archive)
 
     def test_download_not_found(self, tmp_path):
@@ -693,6 +734,7 @@ class TestDownloadFile:
                 "metiswise": MagicMock(),
                 "metiswise.main": MagicMock(),
                 "metiswise.main.dataitem": MagicMock(DataItem=mock_dataitem),
+                "metiswise.main.raw": MagicMock(Raw=_raw_mock()),
             },
         ):
             import importlib
@@ -722,7 +764,8 @@ class TestUploadFile:
     """Mirror the MetisWISE tools/ingest_file.py duplicate-check + store/commit
     flow with mocked DataItem / Raw / Pro."""
 
-    def _patch_modules(self, dataitem, raw, pro=None):
+    def _patch_modules(self, dataitem, raw, pro=None, provenance=lambda h: [], found_raws=()):
+        raw.filename.__eq__ = MagicMock(return_value=list(found_raws))
         return patch.dict(
             "sys.modules",
             {
@@ -733,6 +776,7 @@ class TestUploadFile:
                 "metiswise.main.dataitem": MagicMock(DataItem=dataitem),
                 "metiswise.main.raw": MagicMock(Raw=raw),
                 "metiswise.main.pro": pro if pro is not None else MagicMock(),
+                "metiswise.main.provenance": SimpleNamespace(get_provenance_from_header=provenance),
             },
         )
 
@@ -767,6 +811,21 @@ class TestUploadFile:
             assert result is True
             mock_raw.assert_not_called()
             assert any("already in archive" in m for m in logs)
+            importlib.reload(archive)
+
+    def test_raw_hidden_from_dataitem_queries_is_a_duplicate(self, tmp_path):
+        fits = tmp_path / "dup.fits"
+        _write_fits(fits, {"HIERARCH ESO DPR CATG": "CALIB"})
+        mock_dataitem = MagicMock()
+        mock_dataitem.filename.__eq__ = MagicMock(return_value=[])
+        mock_raw = MagicMock()
+
+        with self._patch_modules(mock_dataitem, mock_raw, found_raws=[MagicMock()]):
+            import importlib
+
+            importlib.reload(archive)
+            assert archive.upload_file(fits) is True
+            mock_raw.assert_not_called()
             importlib.reload(archive)
 
     def test_auto_classify_raw_uses_raw_constructor(self, tmp_path):
@@ -828,7 +887,6 @@ class TestUploadFile:
 
         pro_mod = MagicMock()
         pro_mod.Pro = _Pro
-        pro_mod.get_provenance_from_header = lambda h: []
         pro_mod.get_optional_dataitem_from_filename = lambda n: None
 
         mock_raw = MagicMock()
@@ -922,10 +980,9 @@ class TestUploadFile:
 
         pro_mod = MagicMock()
         pro_mod.Pro = _Pro
-        pro_mod.get_provenance_from_header = fake_provenance
         pro_mod.get_optional_dataitem_from_filename = lambda n: None
 
-        with self._patch_modules(_DataItem, MagicMock(), pro=pro_mod):
+        with self._patch_modules(_DataItem, MagicMock(), pro=pro_mod, provenance=fake_provenance):
             import importlib
 
             importlib.reload(archive)
@@ -994,10 +1051,9 @@ class TestUploadFile:
 
         pro_mod = MagicMock()
         pro_mod.Pro = _Pro
-        pro_mod.get_provenance_from_header = fake_provenance
         pro_mod.get_optional_dataitem_from_filename = fake_get_optional
 
-        with self._patch_modules(_DataItem, MagicMock(), pro=pro_mod):
+        with self._patch_modules(_DataItem, MagicMock(), pro=pro_mod, provenance=fake_provenance):
             import importlib
 
             importlib.reload(archive)
@@ -1026,7 +1082,6 @@ class TestUploadFile:
 
         pro_mod = MagicMock()
         pro_mod.Pro = _Pro
-        pro_mod.get_provenance_from_header = lambda h: []
         pro_mod.get_optional_dataitem_from_filename = lambda n: None
 
         logs: list[str] = []
@@ -1551,7 +1606,8 @@ class TestDownloadAtomicity:
         monkeypatch.setattr(archive, "_ensure_db_connection", lambda: None)
         if copy is not None:
             monkeypatch.setattr(archive.shutil, "copy2", copy)
-        with patch.dict("sys.modules", {"metiswise.main.dataitem": mod}):
+        fakes = {"metiswise.main.dataitem": mod, "metiswise.main.raw": MagicMock(Raw=_raw_mock())}
+        with patch.dict("sys.modules", {**_IMPORT_MOCKS, **fakes}):
             return archive.download_file(filename or src.name, dest_dir)
 
     def test_successful_download_leaves_no_part_file(self, tmp_path, monkeypatch):

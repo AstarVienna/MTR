@@ -260,6 +260,14 @@ class MetisWISEInstallWorker(QThread):
 
     def run(self) -> None:
         from ..archive import install_metiswise_commands
+        from ..indexes import ENTROPYNAUT_INDEX
+
+        index_empty = False
+
+        def on_line(text: str, colour: str) -> None:
+            nonlocal index_empty
+            index_empty = index_empty or "(from versions: none)" in text
+            self.log.emit(text, colour)
 
         try:
             cmds = install_metiswise_commands()
@@ -273,7 +281,7 @@ class MetisWISEInstallWorker(QThread):
                 try:
                     stream_subprocess(
                         cmd,
-                        on_line=self.log.emit,
+                        on_line=on_line,
                         timeout=self.TIMEOUT_S,
                         should_stop=self.isInterruptionRequested,
                     )
@@ -283,6 +291,13 @@ class MetisWISEInstallWorker(QThread):
                     return
                 except RuntimeError as exc:
                     self.log.emit(f"\n✗ Install failed: {exc}\n", "red")
+                    if index_empty and ENTROPYNAUT_INDEX in cmd:
+                        # Its bot check answers pip with an HTML page that lists no packages.
+                        self.log.emit(
+                            f"{ENTROPYNAUT_INDEX} listed no packages. It may be blocking your "
+                            "network: turn off any VPN, or try another network.\n",
+                            "yellow",
+                        )
                     self.done.emit(False)
                     return
             self.log.emit("\n✓ MetisWISE installed successfully.\n", "green")

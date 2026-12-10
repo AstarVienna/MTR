@@ -10,4 +10,4 @@ ENTROPYNAUT_INDEX = "https://pip.entropynaut.com/packages/"
 #: The pipeline's packages served by PYCPL_INDEX / ESO_INDEX (canonical names).
 PIPELINE_INDEX_PACKAGES = frozenset({"pycpl", "edps", "pyesorex", "adari-core"})
 #: MetisWISE's own packages, served by ENTROPYNAUT_INDEX.
-METISWISE_INDEX_PACKAGES = ("metiswise", "commonwise", "metis-drld", "dataserverwise")
+METISWISE_INDEX_PACKAGES = ("metiswise", "commonwise", "metis-drld")

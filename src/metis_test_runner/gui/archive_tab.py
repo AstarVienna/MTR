@@ -461,13 +461,15 @@ class ArchiveTab(WorkerHost, QWidget):
     def _on_install_metiswise(self) -> None:
         if self._reject_if_busy() or self.reject_if_blocked("the MetisWISE install"):
             return
-        from ..archive import pipeline_pymetis_installed
+        from ..archive import METISWISE_MIN_PYMETIS, pipeline_pymetis_installed
 
         if not pipeline_pymetis_installed():
             QMessageBox.warning(
                 self,
                 "Install the pipeline first",
-                "MetisWISE needs the pipeline's pymetis. Run Install on the Install tab first.",
+                "MetisWISE needs the pipeline's pymetis, version "
+                f"{METISWISE_MIN_PYMETIS} or newer. Run Install on the Install tab first, with a "
+                "METIS_Pipeline ref from 2026-11-04 or later.",
             )
             return
         self._log.clear()

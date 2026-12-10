@@ -28,6 +28,7 @@ os.environ["MTR_NO_UPDATE_CHECK"] = "1"
 _UPSTREAM_PIPELINE = os.environ.pop("METIS_PIPELINE_DIR", None)
 _UPSTREAM_SIMULATIONS = os.environ.pop("METIS_SIMULATIONS_DIR", None)
 _UPSTREAM_IRDB = os.environ.pop("METIS_IRDB_DIR", None)
+_UPSTREAM_METISWISE = os.environ.pop("METISWISE_DIR", None)
 
 import pytest  # noqa: E402 (must follow the env setup above)
 
@@ -62,6 +63,11 @@ def upstream_simulations_dir():
 def upstream_irdb_dir():
     """irdb packages at the pinned METIS release (an inst_pkgs folder or a tagged clone)."""
     return _upstream_dir(_UPSTREAM_IRDB, "METIS_IRDB_DIR")
+
+
+@pytest.fixture(scope="session")
+def upstream_metiswise_dir():
+    return _upstream_dir(_UPSTREAM_METISWISE, "METISWISE_DIR")
 
 
 @pytest.fixture(autouse=True)

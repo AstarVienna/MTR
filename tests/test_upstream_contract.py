@@ -1,7 +1,7 @@
 """Contract tests: MTR's bundled snapshot and policy tables against upstream checkouts.
 
-Skipped unless METIS_PIPELINE_DIR / METIS_SIMULATIONS_DIR / METIS_IRDB_DIR point
-at checkouts (the upstream-contract CI job sets them). The Pipeline's EDPS workflow files
+Skipped unless METIS_PIPELINE_DIR / METIS_SIMULATIONS_DIR / METIS_IRDB_DIR /
+METISWISE_DIR point at checkouts (the upstream-contract CI job sets them). The Pipeline's EDPS workflow files
 are parsed with ``ast`` rather than imported, so neither EDPS nor ScopeSim is
 needed.
 """
@@ -17,11 +17,12 @@ from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from metis_test_runner import tables, upstream
-from metis_test_runner.indexes import PIPELINE_INDEX_PACKAGES
+from metis_test_runner import archive, tables, upstream
+from metis_test_runner.indexes import ENTROPYNAUT_INDEX, METISWISE_INDEX_PACKAGES, PIPELINE_INDEX_PACKAGES
 from metis_test_runner.installer import Installer, Uninstaller
 from metis_test_runner.run_metis import _build_sim_script
 
@@ -244,3 +245,52 @@ class TestIrdbContract:
         needs = next(d["needs_scopesim"] for d in default if isinstance(d, dict) and "needs_scopesim" in d)
         pin = next(r for r in Installer.PIP_REQUIREMENTS if r.startswith("scopesim=="))
         assert Version(needs.lstrip("v")) <= Version(pin.split("==")[1])
+
+
+def _module_names(path):
+    """Names bound at the top level of a Python file, whether defined or imported there."""
+    names = set()
+    for node in ast.parse(path.read_text()).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(a.asname or a.name for a in node.names)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+    return names
+
+
+class TestMetisWISEContract:
+    """Parsed, not imported: importing commonwise opens a connection to the archive database."""
+
+    def test_every_name_mtr_imports_exists(self, upstream_metiswise_dir):
+        missing, checked = [], 0
+        for node in ast.walk(ast.parse(Path(archive.__file__).read_text())):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("metiswise."):
+                modules = {node.module: {a.name for a in node.names}}
+            elif isinstance(node, ast.Import):
+                modules = {a.name: set() for a in node.names if a.name.startswith("metiswise.")}
+            else:
+                continue
+            for module, names in modules.items():
+                checked += 1
+                path = upstream_metiswise_dir / (module.replace(".", "/") + ".py")
+                have = _module_names(path) if path.is_file() else set()
+                missing += [module] * (not path.is_file()) + [f"{module}.{n}" for n in names - have]
+        assert checked
+        assert not missing
+
+    def test_dependencies_match_the_install_commands(self, upstream_metiswise_dir):
+        pyproject = tomllib.loads((upstream_metiswise_dir / "pyproject.toml").read_text())
+        deps = {canonicalize_name(r.name): r for r in map(Requirement, pyproject["project"]["dependencies"])}
+        assert str(deps["pymetis"].specifier) == f">={archive.METISWISE_MIN_PYMETIS}"
+
+        # Anything else from a private index would be looked up on PyPI by the second pip command.
+        uv = pyproject["tool"]["uv"]
+        index = {i["name"]: i["url"] for i in uv["index"]}
+        private = {
+            canonicalize_name(name)
+            for name, source in uv["sources"].items()
+            if index[source["index"]].rstrip("/") == ENTROPYNAUT_INDEX.rstrip("/")
+        }
+        assert (private & set(deps)) - {"pymetis"} == set(METISWISE_INDEX_PACKAGES) - {"metiswise"}

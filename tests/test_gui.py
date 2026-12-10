@@ -1504,6 +1504,30 @@ class TestRunTabStop:
         assert "killing the process" in tab.log_view.toPlainText()
 
 
+class TestMetisWISEInstallWorker:
+    @pytest.mark.parametrize(
+        ("output", "hinted"),
+        [
+            ("ERROR: … metiswise>=0.0.6 (from versions: none)\n", True),
+            ("ERROR: … metiswise>=0.0.6 (from versions: 0.0.5)\n", False),
+        ],
+    )
+    def test_empty_index_is_explained(self, qapp, monkeypatch, output, hinted):
+        def fail(_cmd, *, on_line, **_kw):
+            on_line(output, "")
+            raise RuntimeError("Command exited 1")
+
+        monkeypatch.setattr(gui.workers, "ensurepip_command_if_needed", lambda: None)
+        monkeypatch.setattr(gui.workers, "stream_subprocess", fail)
+        logs, done = [], []
+        worker = gui.MetisWISEInstallWorker()
+        worker.log.connect(lambda text, _colour: logs.append(text))
+        worker.done.connect(done.append)
+        worker.run()
+        assert done == [False]
+        assert any("VPN" in text for text in logs) is hinted
+
+
 class TestInstallWorkerCancellation:
     """No worker polled isInterruptionRequested, so closing the window
     mid-install could not stop pip/git."""

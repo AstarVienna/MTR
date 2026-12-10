@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **MetisWISE 0.0.6 is now required:** click *Install MetisWISE* again to update.
+  It needs a METIS_Pipeline ref from 2026-11-04 or later; MTR refuses older ones,
+  for which pip would replace the pipeline's pymetis with an unrelated package.
+
+### Fixed
+- **Uploading pipeline products** works with MetisWISE 0.0.6.
+- **Raw files** are found by the archive's duplicate check and by downloads even
+  where a commonwise bug hides them from the general search.
+- **A failed MetisWISE install** says so when its package index listed no
+  packages, e.g. because it blocks your VPN.
+
 ## 0.10.1 — 2026-12-01
 
 ### Fixed

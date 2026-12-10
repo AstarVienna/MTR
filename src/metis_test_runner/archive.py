@@ -25,6 +25,8 @@ from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 
+from packaging.version import InvalidVersion, Version
+
 from . import credentials, paths, tables
 from .env import ENV_CFG_FIELDS as _ENV_CFG_FIELDS
 from .indexes import ENTROPYNAUT_INDEX, METISWISE_INDEX_PACKAGES
@@ -44,41 +46,47 @@ def metiswise_available() -> bool:
         return False
 
 
-def pipeline_pymetis_installed() -> bool:
-    """True if ``pymetis`` is the Install tab's editable clone.
+# The oldest pymetis metiswise accepts. METIS_Pipeline checkouts from before
+# 2026-11-04 all report 0.1.0, whatever their tag.
+METISWISE_MIN_PYMETIS = "0.4.1"
 
-    Without it, pip satisfies metiswise's ``pymetis`` dependency with the
-    unrelated graph-partitioning package from PyPI.
+
+def pipeline_pymetis_installed() -> bool:
+    """True if ``pymetis`` is the Install tab's editable clone, recent enough for metiswise.
+
+    Otherwise pip satisfies metiswise's ``pymetis`` dependency with the
+    unrelated graph-partitioning package from PyPI, replacing the clone.
     """
     try:
-        raw = metadata.distribution("pymetis").read_text("direct_url.json")
-        return bool(raw and json.loads(raw).get("dir_info", {}).get("editable"))
-    except (metadata.PackageNotFoundError, ValueError, AttributeError):
+        dist = metadata.distribution("pymetis")
+        raw = dist.read_text("direct_url.json")
+        editable = bool(raw and json.loads(raw).get("dir_info", {}).get("editable"))
+        return editable and Version(dist.version) >= Version(METISWISE_MIN_PYMETIS)
+    except (metadata.PackageNotFoundError, InvalidVersion, ValueError, AttributeError):
         return False
 
 
-# metiswise 0.0.5 is the first release that depends on ``pymetis`` — the
-# Install tab's editable clone — rather than ``eso-pymetis``, which would pull
-# a second copy of the package from the entropynaut index.
-METISWISE_REQUIREMENT = "metiswise>=0.0.5"
+# metiswise 0.0.6 moved the provenance parsers to ``metiswise.main.provenance``.
+METISWISE_REQUIREMENT = "metiswise>=0.0.6"
 
-# MetisWISE-only packages (all from the entropynaut index) plus its DB driver,
-# for the Uninstaller; the generic deps pip pulls in alongside stay installed.
-METISWISE_PACKAGES: tuple[str, ...] = (*METISWISE_INDEX_PACKAGES, "psycopg2-binary")
+# MetisWISE-only packages plus its DB driver, for the Uninstaller; the generic deps
+# pip pulls in alongside stay installed. dataserverwise: installed by MTR <= 0.10.1.
+METISWISE_PACKAGES: tuple[str, ...] = (*METISWISE_INDEX_PACKAGES, "dataserverwise", "psycopg2-binary")
 
 
 def install_metiswise_commands() -> list[list[str]]:
-    """``pip install`` argvs for MetisWISE >=0.0.5, run in MTR's own interpreter.
+    """``pip install`` argvs for MetisWISE, run in MTR's own interpreter.
 
     Its own packages come from the entropynaut index alone (``--no-deps``), the rest of
-    its dependencies from the default index alone (see indexes.py).  Its ``pymetis``
+    its dependencies from the default index alone (see indexes.py).  The first needs
+    ``--upgrade``: an older commonwise left in place would fail the second.  Its ``pymetis``
     dependency must already be the Install tab's editable clone: otherwise pip picks the
     unrelated graph-partitioning ``pymetis`` from PyPI.
     """
     pip = [sys.executable, "-m", "pip", "install"]
     own = [METISWISE_REQUIREMENT if p == "metiswise" else p for p in METISWISE_INDEX_PACKAGES]
     return [
-        [*pip, "--no-deps", "--index-url", ENTROPYNAUT_INDEX, *own],
+        [*pip, "--upgrade", "--no-deps", "--index-url", ENTROPYNAUT_INDEX, *own],
         [*pip, METISWISE_REQUIREMENT],  # installed ones are kept: no --upgrade
     ]
 
@@ -413,6 +421,23 @@ def _resolve_dataitem_class(name: str, dataitem_cls: type) -> type | None:
     return None
 
 
+def _find_by_filename(filename: str):
+    """Archive items named *filename*, as a sized and indexable query result.
+
+    Raws are looked up separately, as MetisWISE does: a commonwise bug can hide
+    them from ``DataItem`` queries (omegacen/common MR 1146).
+    """
+    from metiswise.main.dataitem import DataItem
+    from metiswise.main.raw import Raw
+
+    for cls in (DataItem, Raw):
+        # MetisWISE overloads == to build a query, which pyright types as bool.
+        results = cls.filename == filename
+        if len(results):  # pyright: ignore[reportArgumentType]
+            return results
+    return []
+
+
 def query_archive(
     category: str | None = None,
     on_log: Callable[[str], None] | None = None,
@@ -479,18 +504,13 @@ def download_file(
     Returns the path to the downloaded file, or ``None`` on failure.
     """
     _ensure_db_connection()
-
-    try:
-        from metiswise.main.dataitem import DataItem
-    except ImportError as exc:
-        raise RuntimeError("MetisWISE is not installed.  Use the Archive tab to install it.") from exc
+    _ensure_metiswise_imports()
 
     if on_log:
         on_log(f"Retrieving {filename} from archive…")
 
     try:
-        # MetisWISE overloads == to build a query, which pyright types as bool.
-        results = DataItem.filename == filename
+        results = _find_by_filename(filename)
         if len(results) == 0:  # pyright: ignore[reportArgumentType]
             if on_log:
                 on_log(f"File not found in archive: {filename}")
@@ -559,11 +579,8 @@ def _build_pro_dataitem(path: Path):
     PRO.CATG isn't registered in ``Pro.class_from_procatg``.
     """
     from astropy.io import fits
-    from metiswise.main.pro import (
-        Pro,
-        get_optional_dataitem_from_filename,
-        get_provenance_from_header,
-    )
+    from metiswise.main.pro import Pro, get_optional_dataitem_from_filename
+    from metiswise.main.provenance import get_provenance_from_header
 
     with fits.open(str(path)) as hdus:
         header = hdus[0].header  # pyright: ignore[reportAttributeAccessIssue]  # astropy stub gap
@@ -622,7 +639,7 @@ def upload_file(
 
     Header-driven dispatch (mirrors MetisWISE's ``tools/ingest_file.py``):
 
-    * duplicate-check via ``DataItem.filename == path.name`` — an existing
+    * duplicate-check via :func:`_find_by_filename` — an existing
       match is treated as success (returns ``True`` without re-uploading);
     * ``ESO PRO CATG`` → :func:`_build_pro_dataitem` (tolerates
       not-yet-ingested raw-provenance files);
@@ -650,8 +667,7 @@ def upload_file(
         return False
 
     try:
-        existing = DataItem.filename == path.name
-        if len(existing):  # pyright: ignore[reportArgumentType]
+        if len(_find_by_filename(path.name)):  # pyright: ignore[reportArgumentType]
             if on_log:
                 on_log(f"{path.name}: already in archive — skipping")
             return True

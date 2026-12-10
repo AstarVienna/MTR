@@ -132,7 +132,7 @@ the [Quickstart](#quickstart).
 
 Connects to the remote METIS AIT archive via the
 [MetisWISE](https://github.com/AstarVienna/MetisWISE) client: install the
-package, store your credentials in the OS keyring, then query and download
+package (needs a METIS_Pipeline ref from 2026-11-04 or later), store your credentials in the OS keyring, then query and download
 files, or upload local FITS files (the class is detected from the headers and
 can be overridden). To pull missing master calibrations automatically during a run, tick
 *Auto-fetch missing calibrations* on the Run tab instead.
