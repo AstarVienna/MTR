@@ -657,16 +657,16 @@ def _raw_mock(found=()):
     return raw
 
 
+def _archived(name, content=b"fits data"):
+    """A DataItem whose storage client writes *content*, like commonwise's ``Storage.get``."""
+    item = MagicMock(filename=name, pathname=name)
+    item.storage.get.side_effect = lambda path, savepath: Path(savepath).write_bytes(content)
+    return item
+
+
 class TestDownloadFile:
     def test_download_success(self, tmp_path):
-        src_dir = tmp_path / "retrieve_dir"
-        src_dir.mkdir()
-        (src_dir / "data.fits").write_bytes(b"fits data")
-
-        mock_item = MagicMock()
-        mock_item.filename = "data.fits"
-        mock_item.pathname = str(src_dir)
-        mock_item.retrieve = MagicMock()
+        mock_item = _archived("data.fits")
 
         mock_dataitem = MagicMock()
         mock_dataitem.filename.__eq__ = MagicMock(return_value=[mock_item])
@@ -691,14 +691,13 @@ class TestDownloadFile:
             result = archive.download_file("data.fits", dest_dir)
             assert result is not None
             assert result == dest_dir / "data.fits"
-            assert result.exists()
-            mock_item.retrieve.assert_called_once()
+            assert result.read_bytes() == b"fits data"
+            mock_item.storage.get.assert_called_once()
 
             importlib.reload(archive)
 
     def test_raw_hidden_from_dataitem_queries_is_found(self, tmp_path):
-        (tmp_path / "raw.fits").write_bytes(b"raw")
-        item = MagicMock(filename="raw.fits", pathname=str(tmp_path))
+        item = _archived("raw.fits", b"raw")
         mock_dataitem = MagicMock()
         mock_dataitem.filename.__eq__ = MagicMock(return_value=[])
 
@@ -1589,81 +1588,64 @@ class TestDownloadAtomicity:
     """A truncated *.fits at the final name is worse than no file: the
     pipeline's FITS scan would treat it as a present, valid master."""
 
-    def _di(self, src):
-        di = MagicMock()
-        di.pathname = str(src.parent)
-        di.filename = src.name
-        di.retrieve = MagicMock()
-        return di
-
-    def _run(self, monkeypatch, src, dest_dir, filename=None, copy=None):
-        di = self._di(src)
-        item = MagicMock()
-        item.__len__ = lambda _s: 1
-        item.__getitem__ = lambda _s, _i: di
+    def _run(self, monkeypatch, item, dest_dir, filename=None):
         mod = MagicMock()
-        mod.DataItem.filename.__eq__ = lambda _s, _o: item
+        mod.DataItem.filename.__eq__ = lambda _s, _o: [item]
         monkeypatch.setattr(archive, "_ensure_db_connection", lambda: None)
-        if copy is not None:
-            monkeypatch.setattr(archive.shutil, "copy2", copy)
-        fakes = {"metiswise.main.dataitem": mod, "metiswise.main.raw": MagicMock(Raw=_raw_mock())}
-        with patch.dict("sys.modules", {**_IMPORT_MOCKS, **fakes}):
-            return archive.download_file(filename or src.name, dest_dir)
+        fakes = {
+            **_IMPORT_MOCKS,
+            "metiswise": MagicMock(),
+            "metiswise.main": MagicMock(),
+            "metiswise.main.dataitem": mod,
+            "metiswise.main.raw": MagicMock(Raw=_raw_mock()),
+        }
+        with patch.dict("sys.modules", fakes):
+            return archive.download_file(filename or item.filename, dest_dir)
 
-    def test_successful_download_leaves_no_part_file(self, tmp_path, monkeypatch):
-        src = tmp_path / "src" / "m.fits"
-        src.parent.mkdir()
-        src.write_bytes(b"x" * 64)
+    def test_successful_download_leaves_only_the_file(self, tmp_path, monkeypatch):
         dest_dir = tmp_path / "out"
-        out = self._run(monkeypatch, src, dest_dir)
+        out = self._run(monkeypatch, _archived("m.fits", b"x" * 64), dest_dir)
         assert out == dest_dir / "m.fits"
         assert out is not None
         assert out.read_bytes() == b"x" * 64
         assert [p.name for p in dest_dir.iterdir()] == ["m.fits"]
 
-    def test_failed_copy_leaves_no_file_at_the_final_name(self, tmp_path, monkeypatch):
-        src = tmp_path / "src" / "m.fits"
-        src.parent.mkdir()
-        src.write_bytes(b"x" * 64)
-        dest_dir = tmp_path / "out"
+    def test_working_directory_is_neither_read_nor_written(self, tmp_path, monkeypatch):
+        # retrieve() keeps a file of that name already in the cwd and reports success.
+        cwd, dest_dir = tmp_path / "cwd", tmp_path / "out"
+        cwd.mkdir()
+        (cwd / "m.fits").write_bytes(b"stale")
+        monkeypatch.chdir(cwd)
+        item = _archived("m.fits", b"archive")
+        out = self._run(monkeypatch, item, dest_dir)
+        assert out is not None and out.read_bytes() == b"archive"
+        item.retrieve.assert_not_called()
+        assert [(p.name, p.read_bytes()) for p in cwd.iterdir()] == [("m.fits", b"stale")]
 
-        def exploding_copy(s, d):
-            Path(d).write_bytes(b"trunc")  # partial write, then die
+    def test_failed_download_keeps_an_existing_file(self, tmp_path, monkeypatch):
+        dest_dir = tmp_path / "out"
+        dest_dir.mkdir()
+        (dest_dir / "m.fits").write_bytes(b"good")
+        item = _archived("m.fits")
+
+        def exploding_get(path, savepath):
+            Path(savepath).write_bytes(b"trunc")  # partial write, then die
             raise OSError("connection reset")
 
-        out = self._run(monkeypatch, src, dest_dir, copy=exploding_copy)
-        assert out is None
-        assert not (dest_dir / "m.fits").exists()
-        assert list(dest_dir.iterdir()) == []
+        item.storage.get.side_effect = exploding_get
+        assert self._run(monkeypatch, item, dest_dir) is None
+        assert [(p.name, p.read_bytes()) for p in dest_dir.iterdir()] == [("m.fits", b"good")]
 
-    def test_short_copy_is_rejected(self, tmp_path, monkeypatch):
-        src = tmp_path / "src" / "m.fits"
-        src.parent.mkdir()
-        src.write_bytes(b"x" * 64)
+    def test_nothing_retrieved_is_a_failure(self, tmp_path, monkeypatch):
         dest_dir = tmp_path / "out"
-        out = self._run(
-            monkeypatch,
-            src,
-            dest_dir,
-            copy=lambda s, d: Path(d).write_bytes(b"short"),
-        )
-        assert out is None
-        assert not (dest_dir / "m.fits").exists()
+        item = _archived("m.fits")
+        item.storage.get.side_effect = lambda path, savepath: False
+        assert self._run(monkeypatch, item, dest_dir) is None
+        assert list(dest_dir.iterdir()) == []
 
     @pytest.mark.parametrize("evil", ["../escape.fits", "/etc/passwd"])
     def test_archive_filename_cannot_escape_dest_dir(self, tmp_path, monkeypatch, evil):
-        src = tmp_path / "src" / "m.fits"
-        src.parent.mkdir()
-        src.write_bytes(b"x")
         dest_dir = tmp_path / "out"
-        di = self._di(src)
-        item = MagicMock()
-        item.__len__ = lambda _s: 1
-        item.__getitem__ = lambda _s, _i: di
-        mod = MagicMock()
-        mod.DataItem.filename.__eq__ = lambda _s, _o: item
-        monkeypatch.setattr(archive, "_ensure_db_connection", lambda: None)
-        with patch.dict("sys.modules", {"metiswise.main.dataitem": mod}):
-            out = archive.download_file(evil, dest_dir)
+        out = self._run(monkeypatch, _archived(evil, b"x"), dest_dir, filename=evil)
         assert out is None or dest_dir in out.parents
         assert not (tmp_path / "escape.fits").exists()

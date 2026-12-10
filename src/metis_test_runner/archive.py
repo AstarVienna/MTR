@@ -18,8 +18,8 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import sys
+import tempfile
 import threading
 from collections.abc import Callable
 from importlib import metadata
@@ -516,18 +516,6 @@ def download_file(
                 on_log(f"File not found in archive: {filename}")
             return None
 
-        di = results[0]  # pyright: ignore[reportIndexIssue]
-        di.retrieve()
-
-        src = Path(di.pathname) / di.filename
-        if not src.exists():
-            src = Path(di.filename)
-        if not src.exists():
-            if on_log:
-                on_log(f"Retrieved file not found on disk: {filename}")
-            return None
-
-        dest_dir.mkdir(parents=True, exist_ok=True)
         # Never let an archive-supplied name escape dest_dir.
         safe_name = Path(filename).name
         if not safe_name or safe_name in (".", ".."):
@@ -535,23 +523,16 @@ def download_file(
                 on_log(f"Refusing unsafe archive filename: {filename!r}")
             return None
         dest = dest_dir / safe_name
-        # MetisWISE may retrieve directly into *dest_dir* (e.g. cwd),
-        # in which case copying would error with "same file".
-        if src.resolve() != dest.resolve():
-            # Copy to a sibling temp file and rename, so an interrupted or
-            # failed copy cannot leave a truncated *.fits at the final name —
-            # the pipeline's FITS scan would classify that as a valid master.
-            tmp = dest.with_name(f".{dest.name}.part")
-            try:
-                shutil.copy2(str(src), str(tmp))
-                expected = src.stat().st_size
-                got = tmp.stat().st_size
-                if got != expected:
-                    raise OSError(f"size mismatch after copy: got {got} bytes, expected {expected}")
-                os.replace(tmp, dest)
-            except BaseException:
-                tmp.unlink(missing_ok=True)
-                raise
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        di = results[0]  # pyright: ignore[reportIndexIssue]
+        # Not di.retrieve(): it downloads into the working directory, and silently keeps a
+        # file of that name already there. The empty folder rules that out, and the rename
+        # means a failed download leaves no truncated *.fits for the pipeline to pick up.
+        with tempfile.TemporaryDirectory(prefix=".mtr-download-", dir=dest_dir) as tmp:
+            part = Path(tmp) / safe_name
+            di.storage.get(path=di.pathname, savepath=str(part))
+            os.replace(part, dest)
         if on_log:
             on_log(f"Downloaded {filename} → {dest}")
         return dest

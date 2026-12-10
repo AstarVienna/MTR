@@ -11,6 +11,9 @@
 - **Uploading pipeline products** works with MetisWISE 0.0.6.
 - **Raw files** are found by the archive's duplicate check and by downloads even
   where a commonwise bug hides them from the general search.
+- **Archive downloads** no longer leave a second copy in the folder MTR was
+  started from, nor return a file of the same name found there instead of the
+  archive's.
 - **A failed MetisWISE install** says so when its package index listed no
   packages, e.g. because it blocks your VPN.
 
