@@ -1,11 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.10.2 — 2026-12-10
+
+### Action required
+- **Reinstall MetisWISE if you use the archive:** click *Install MetisWISE* on
+  the Archive tab. MTR now needs MetisWISE 0.0.6, which requires a METIS_Pipeline
+  ref from 2026-11-04 or later.
 
 ### Changed
-- **MetisWISE 0.0.6 is now required:** click *Install MetisWISE* again to update.
-  It needs a METIS_Pipeline ref from 2026-11-04 or later; MTR refuses older ones,
-  for which pip would replace the pipeline's pymetis with an unrelated package.
+- **Installing MetisWISE** is refused for older METIS_Pipeline refs, for which pip
+  would replace the pipeline's pymetis with an unrelated package.
 
 ### Fixed
 - **Uploading pipeline products** works with MetisWISE 0.0.6.
